@@ -1,0 +1,77 @@
+# compose.ghcr.yml
+#
+# Portainer-ready stack. Pulls the prebuilt image from GitHub Container
+# Registry instead of building locally. Use this file (not docker-compose.yml)
+# in Portainer or anywhere else the build context isn't available.
+#
+# How to use in Portainer:
+#   1. Stacks → Add stack
+#   2. Build method: Web editor (or Repository if Portainer can read your fork)
+#   3. Paste this file
+#   4. Scroll to "Environment variables" → add the required keys (see below)
+#   5. Deploy
+#
+# Required env vars (paste into Portainer's env section):
+#   ABS_BASE_URL=https://audiobooks.example.com
+#   ABS_API_TOKEN=...
+#   AI_API_KEY=...
+# Optional but commonly customized:
+#   AI_PROVIDER=openai          # or "anthropic"
+#   AI_MODEL=gpt-5-nano
+#   ABS_LIBRARY_ID=...          # if you have multiple libraries
+#   SQLITE_DB_PATH=             # leave empty for default ($DATA_DIR/index.db),
+#                               # set to "off" to disable
+#
+# To make your GHCR package public so it can be pulled without auth:
+#   github.com/<your>/<repo>/pkgs/container/<repo> → ⚙ → Change visibility → Public
+# If you keep it private, configure Portainer with a registry credential
+# pointing at ghcr.io (Settings → Registries → Add registry).
+
+services:
+  audiobook-tagger:
+    # ---- IMAGE ------------------------------------------------------------
+    # Replace <your-username>/<your-repo> with your fork's path.
+    # Pin to :sha-XXXXXXX or :v1.2.3 for reproducibility; :latest is fine
+    # for casual updates (and Watchtower / Portainer's auto-update will
+    # pick up new pushes).
+    image: ghcr.io/Shubniguroth/ABS-tagger:latest
+
+    container_name: audiobook-tagger
+    restart: unless-stopped
+    ports:
+      # Don't expose this on the public internet — there's no auth on the UI.
+      # Front it with whatever reverse proxy already protects your ABS.
+      - "8090:8080"
+
+    environment:
+      # Inline env vars are fine for Portainer (where there's no .env file
+      # in the stack directory). For docker-compose CLI, prefer env_file.
+      ABS_BASE_URL:    "${ABS_BASE_URL}"
+      ABS_API_TOKEN:   "${ABS_API_TOKEN}"
+      ABS_LIBRARY_ID:  "${ABS_LIBRARY_ID:-}"
+      AI_PROVIDER:     "${AI_PROVIDER:-openai}"
+      AI_API_KEY:      "${AI_API_KEY}"
+      AI_MODEL:        "${AI_MODEL:-}"
+      AI_BASE_URL:     "${AI_BASE_URL:-}"
+      ENRICH_CONCURRENCY: "${ENRICH_CONCURRENCY:-3}"
+      GENRE_ENFORCEMENT:  "${GENRE_ENFORCEMENT:-true}"
+      DATA_DIR:        "/data"
+      SQLITE_DB_PATH:  "${SQLITE_DB_PATH:-}"
+
+    volumes:
+      # Named volume — survives container recreation, Portainer manages it.
+      # If you want CSVs on the host filesystem (easier to back up / inspect),
+      # swap for a bind mount: `- /volume2/docker/audiobook-tagger:/data`
+      - tagger-data:/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8090/api/config/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  tagger-data:
+    # Portainer will create and manage this. Mount it through Portainer's
+    # Volumes UI if you want to browse / back up the CSVs.

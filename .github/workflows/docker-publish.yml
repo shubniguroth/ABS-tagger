@@ -1,0 +1,118 @@
+# .github/workflows/docker-publish.yml
+#
+# Builds the Docker image and publishes it to GHCR (ghcr.io/<owner>/<repo>).
+#
+# Triggers:
+#   - push to main         → tags `latest` and `sha-<short-sha>`
+#   - git tag `v1.2.3`     → tags `1.2.3`, `1.2`, `1`, `latest`
+#   - manual dispatch      → tag with whatever you specify (default `manual`)
+#
+# Authentication uses GITHUB_TOKEN, which has write access to GHCR for the
+# repo by default. No PAT needed.
+#
+# To pull the resulting image in Portainer / docker-compose:
+#   image: ghcr.io/<your-username>/<your-repo>:latest
+# (See compose.ghcr.yml at the repo root for a ready-to-paste stack.)
+
+name: Build & publish Docker image
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Extra tag to apply (in addition to sha-XXX)'
+        required: false
+        default: 'manual'
+
+permissions:
+  contents: read
+  packages: write   # needed to push to ghcr.io
+  id-token: write   # needed for SLSA / provenance attestations
+
+concurrency:
+  # One build per ref; queue subsequent pushes.
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Multi-arch builds need QEMU. Disable this and remove `linux/arm64`
+      # from `platforms:` below if you want faster (amd64-only) builds.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Compute image tags + labels in one shot.
+      # Notable behavior:
+      #   - main branch  → `latest` + `sha-<7chars>`
+      #   - vX.Y.Z tag   → `X.Y.Z`, `X.Y`, `X`, `latest`
+      #   - manual run   → input.tag + `sha-<7chars>`
+      - name: Compute image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=sha,prefix=sha-,format=short
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=${{ inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' }}
+          labels: |
+            org.opencontainers.image.title=Audiobook Tagger Server
+            org.opencontainers.image.description=Server-backed AudiobookShelf metadata enricher with CSV-based two-stage workflow
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.url=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
+
+      - name: Build & push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          # amd64 covers most homelab boxes (Synology x86, Intel/AMD NUCs).
+          # arm64 covers Raspberry Pi 4/5, Apple Silicon under Docker Desktop,
+          # and Synology DS1522+'s AMD-arm64 cousins. Drop one if you don't
+          # want the build time penalty.
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: true
+          sbom: true
+
+      - name: Image summary
+        run: |
+          echo "## Pushed images" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          echo "${{ steps.meta.outputs.tags }}" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Pull with:" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          echo "docker pull ghcr.io/${{ github.repository }}:latest" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY

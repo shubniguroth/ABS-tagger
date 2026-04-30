@@ -1,0 +1,66 @@
+# .github/dependabot.yml
+#
+# Monthly checks on npm deps + GitHub Actions versions. Grouping is the key
+# knob: without it a typical month produces 8-12 separate PRs for tiny patch
+# bumps. With it you get 2-3 grouped PRs that each land in one merge.
+#
+# To pause: comment out an `updates:` block. To go more aggressive (weekly):
+# change `interval: "monthly"` to "weekly".
+
+version: 2
+updates:
+  # ---- npm (server + client deps live in the same package.json) ----
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      day: "monday"
+      time: "06:00"
+      timezone: "America/New_York"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "npm"
+    commit-message:
+      prefix: "deps"
+      include: "scope"
+    groups:
+      # Group all dev-only bumps (Vite, Tailwind, PostCSS, etc.) — they
+      # rarely break anything and reviewing them one-by-one is overhead.
+      dev-tooling:
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
+      # Group runtime patch bumps. Minor/major still get their own PR for
+      # human review.
+      runtime-patches:
+        dependency-type: "production"
+        update-types:
+          - "patch"
+    ignore:
+      # Pin React major versions — upgrading React is intentional, not a
+      # background task.
+      - dependency-name: "react"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "react-dom"
+        update-types: ["version-update:semver-major"]
+
+  # ---- GitHub Actions versions in our workflow files ----
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      day: "monday"
+      time: "06:00"
+      timezone: "America/New_York"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+      - "github-actions"
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        patterns:
+          - "*"

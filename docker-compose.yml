@@ -1,0 +1,42 @@
+# Audiobook Tagger Server — docker-compose (build from source)
+#
+# Use this file when you want to build the image locally (development, or
+# you've cloned the repo to a host with the build context). It builds from
+# the Dockerfile in this directory.
+#
+# For Portainer or any deployment where the build context isn't available,
+# use **compose.ghcr.yml** instead — it pulls the prebuilt image from
+# ghcr.io published by the GitHub Action.
+#
+# Usage:
+#   1. cp .env.example .env   (then edit it)
+#   2. docker compose up -d
+#   3. open http://localhost:8080
+#
+# CSV files persist to the named volume `tagger-data` (mounted at /data inside
+# the container). Override with a bind mount if you want them on the host
+# filesystem directly — see the `volumes:` block below.
+
+services:
+  audiobook-tagger:
+    build: .
+    image: audiobook-tagger-server:latest
+    container_name: audiobook-tagger
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    volumes:
+      - tagger-data:/data
+      # Or, to keep CSVs on the host (easier to back up / inspect):
+      # - ./data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8080/api/config/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  tagger-data:
