@@ -34,14 +34,14 @@ services:
     # Pin to :sha-XXXXXXX or :v1.2.3 for reproducibility; :latest is fine
     # for casual updates (and Watchtower / Portainer's auto-update will
     # pick up new pushes).
-    image: ghcr.io/Shubniguroth/ABS-tagger:latest
+    image: ghcr.io/your-username/audiobook-tagger-server:latest
 
     container_name: audiobook-tagger
     restart: unless-stopped
     ports:
       # Don't expose this on the public internet — there's no auth on the UI.
       # Front it with whatever reverse proxy already protects your ABS.
-      - "8090:8080"
+      - "8080:8080"
 
     environment:
       # Inline env vars are fine for Portainer (where there's no .env file
@@ -65,7 +65,7 @@ services:
       - tagger-data:/data
 
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8090/api/config/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8080/api/config/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
       interval: 30s
       timeout: 5s
       retries: 3

@@ -7,9 +7,8 @@
 import { Router } from 'express';
 import {
   listLibraries,
-  listAllItems,
+  streamAllItems,
   resolveLibraryId,
-  absItemToBook,
 } from '../lib/absClient.js';
 import { createSse } from '../lib/sse.js';
 
@@ -43,38 +42,34 @@ absRouter.get('/libraries', async (_req, res) => {
 /**
  * GET /api/abs/items
  *
- * Streams the entire library back to the client as it's fetched (SSE).
- * Final 'done' event includes the full book list. We send progress as we
- * paginate so the UI can show "fetched 412 / 2,000" instead of staring at
- * a spinner for 30 seconds.
+ * Streams the library to the client one page at a time via SSE. Each page
+ * emits a `page` event with that batch of books, so the UI can render
+ * incrementally without waiting for all 5000+ books to load. Memory usage
+ * stays bounded to one page (~100 books) at a time regardless of library size.
  *
- * Falls back to a simple JSON 200 response if the client passes ?stream=0
- * (handy for `curl` debugging).
+ * Event sequence:
+ *   start    { libraryId, total? }
+ *   page     { books: Book[], current, total }   (repeated per page)
+ *   progress { current, total }                  (same timing as page)
+ *   done     { libraryId, total }
+ *   error    { message }
  */
 absRouter.get('/items', async (req, res) => {
-  const stream = req.query.stream !== '0';
-
-  if (!stream) {
-    try {
-      const libraryId = await resolveLibraryId();
-      const items = await listAllItems(libraryId);
-      const books = items.map(absItemToBook);
-      res.json({ libraryId, books });
-    } catch (err) {
-      res.status(502).json({ error: err.message });
-    }
-    return;
-  }
-
   const sse = createSse(req, res);
   try {
     const libraryId = await resolveLibraryId();
     sse.send('start', { libraryId });
-    const items = await listAllItems(libraryId, {
-      onProgress: ({ current, total }) => sse.send('progress', { current, total }),
+
+    const total = await streamAllItems(libraryId, {
+      onPage: (books) => {
+        sse.send('page', { books });
+      },
+      onProgress: ({ current, total }) => {
+        sse.send('progress', { current, total });
+      },
     });
-    const books = items.map(absItemToBook);
-    sse.send('done', { libraryId, books });
+
+    sse.send('done', { libraryId, total });
   } catch (err) {
     sse.send('error', { message: err.message });
   } finally {

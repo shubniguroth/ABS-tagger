@@ -55,12 +55,15 @@ export function EnrichPane({ onJumpToCsv }) {
 
     const stream = openSseGet('/api/abs/items', {
       start: ({ libraryId }) => setLibraryId(libraryId),
+      page: ({ books: pagebooks }) => {
+        // Append each page as it arrives — never hold the full list in one shot.
+        setBooks((prev) => [...prev, ...pagebooks]);
+      },
       progress: ({ current, total }) => setLibProgress({ current, total }),
-      done: ({ libraryId, books }) => {
+      done: ({ libraryId, total }) => {
         setLibraryId(libraryId);
-        setBooks(books);
         setLoadingLib(false);
-        toast.success(`Loaded ${books.length} books from ABS`);
+        toast.success(`Loaded ${total} books from ABS`);
       },
       error: ({ message }) => {
         setLoadingLib(false);

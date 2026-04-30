@@ -33,7 +33,7 @@
 // the same way they would for any push.
 
 import { Router } from 'express';
-import { resolveLibraryId, listAllItems, absItemToBook, getItem } from '../lib/absClient.js';
+import { resolveLibraryId, streamAllItems, absItemToBook, getItem } from '../lib/absClient.js';
 import { validateBook } from '../lib/validation.js';
 import { newRunId, dataDir, openWriter, writeSummary, readCsv } from '../lib/csvStore.js';
 import { createSse } from '../lib/sse.js';
@@ -68,24 +68,11 @@ validateRouter.post('/', async (req, res) => {
     const { abs_ids: absIds = [] } = req.body || {};
 
     sse.send('start', { requested: absIds.length || 'all' });
-    sse.send('phase', { phase: 'fetch_library' });
 
     const libraryId = await resolveLibraryId();
-    const items = await listAllItems(libraryId);
-    let books = items.map(absItemToBook);
-
-    if (Array.isArray(absIds) && absIds.length > 0) {
-      const wanted = new Set(absIds);
-      books = books.filter((b) => wanted.has(b.abs_id));
-    }
-
-    if (books.length === 0) {
-      sse.send('error', { message: 'No books to validate.' });
-      sse.close();
-      return;
-    }
-
-    sse.send('phase', { phase: 'validate', total: books.length });
+    const wantedIds = Array.isArray(absIds) && absIds.length > 0
+      ? new Set(absIds)
+      : null;
 
     // ---- Open the issue CSV ----
     const runId = newRunId().replace(/^enrich-/, 'validate-');
@@ -99,12 +86,7 @@ validateRouter.post('/', async (req, res) => {
     const db = await getDb();
     if (db) {
       try {
-        upsertRun(db, {
-          filename,
-          runId,
-          source: 'validate',
-          createdAt: new Date().toISOString(),
-        });
+        upsertRun(db, { filename, runId, source: 'validate', createdAt: new Date().toISOString() });
         clearValidationIssues(db, filename);
       } catch (err) {
         sse.send('warn', { message: `SQLite init failed: ${err.message}` });
@@ -113,12 +95,11 @@ validateRouter.post('/', async (req, res) => {
 
     const validatedAt = new Date().toISOString();
     let issuesTotal = 0;
+    let booksScanned = 0;
     const severityCounts = { Error: 0, Warning: 0, Info: 0 };
     const typeCounts = {};
     const issueBuffer = [];
 
-    // Flush issues to SQLite in batches to keep the index fresh during the run
-    // without making one transaction per issue.
     const flushBatch = () => {
       if (db && issueBuffer.length > 0) {
         try {
@@ -130,43 +111,45 @@ validateRouter.post('/', async (req, res) => {
       }
     };
 
-    for (let i = 0; i < books.length; i++) {
-      const book = books[i];
-      const issues = validateBook(book);
+    // Stream pages from ABS one at a time — no full-library accumulation.
+    await streamAllItems(libraryId, {
+      onPage: async (pageBooks) => {
+        const toCheck = wantedIds
+          ? pageBooks.filter((b) => wantedIds.has(b.abs_id))
+          : pageBooks;
 
-      for (const issue of issues) {
-        issuesTotal++;
-        severityCounts[issue.severity] = (severityCounts[issue.severity] || 0) + 1;
-        typeCounts[issue.issue_type] = (typeCounts[issue.issue_type] || 0) + 1;
+        for (const book of toCheck) {
+          const issues = validateBook(book);
+          booksScanned++;
 
-        await new Promise((resolve, reject) => {
-          stringifier.write(
-            {
-              abs_id: issue.abs_id,
-              title: issue.title || '',
-              author: issue.author || '',
-              issue_type: issue.issue_type,
-              severity: issue.severity,
-              field: issue.field || '',
-              value: issue.value == null ? '' : String(issue.value),
-              suggested_value: issue.suggested_value == null ? '' : String(issue.suggested_value),
-              message: issue.message || '',
-              validated_at: validatedAt,
-            },
-            (err) => (err ? reject(err) : resolve())
-          );
-        });
-        issueBuffer.push(issue);
-      }
+          for (const issue of issues) {
+            issuesTotal++;
+            severityCounts[issue.severity] = (severityCounts[issue.severity] || 0) + 1;
+            typeCounts[issue.issue_type] = (typeCounts[issue.issue_type] || 0) + 1;
 
-      if (issueBuffer.length >= 100) flushBatch();
+            await new Promise((resolve, reject) => {
+              stringifier.write({
+                abs_id: issue.abs_id,
+                title: issue.title || '',
+                author: issue.author || '',
+                issue_type: issue.issue_type,
+                severity: issue.severity,
+                field: issue.field || '',
+                value: issue.value == null ? '' : String(issue.value),
+                suggested_value: issue.suggested_value == null ? '' : String(issue.suggested_value),
+                message: issue.message || '',
+                validated_at: validatedAt,
+              }, (err) => (err ? reject(err) : resolve()));
+            });
+            issueBuffer.push(issue);
+          }
 
-      sse.send('progress', {
-        current: i + 1,
-        total: books.length,
-        issues_so_far: issuesTotal,
-      });
-    }
+          if (issueBuffer.length >= 100) flushBatch();
+        }
+
+        sse.send('progress', { current: booksScanned, issues_so_far: issuesTotal });
+      },
+    });
 
     flushBatch();
 
@@ -182,7 +165,7 @@ validateRouter.post('/', async (req, res) => {
       filename,
       source: 'validate',
       validatedAt,
-      books_scanned: books.length,
+      books_scanned: booksScanned,
       issues_found: issuesTotal,
       by_severity: severityCounts,
       by_type: typeCounts,
@@ -191,11 +174,9 @@ validateRouter.post('/', async (req, res) => {
     if (db) {
       try {
         upsertRun(db, {
-          filename,
-          runId,
-          source: 'validate',
+          filename, runId, source: 'validate',
           createdAt: validatedAt,
-          processed: books.length,
+          processed: booksScanned,
           succeeded: issuesTotal,
           failed: 0,
           ...summary,
@@ -205,12 +186,7 @@ validateRouter.post('/', async (req, res) => {
       }
     }
 
-    // Sidecar JSON for parity with enrich runs.
-    fs.writeFileSync(
-      fullPath.replace(/\.csv$/, '.meta.json'),
-      JSON.stringify(summary, null, 2)
-    );
-
+    fs.writeFileSync(fullPath.replace(/\.csv$/, '.meta.json'), JSON.stringify(summary, null, 2));
     sse.send('done', summary);
   } catch (err) {
     sse.send('error', { message: err.message });

@@ -55,13 +55,14 @@ export async function resolveLibraryId() {
 }
 
 /**
- * Fetch every item in a library, paginated. Yields progress through the
- * onProgress callback so the route handler can stream it via SSE.
+ * Stream every item in a library one page at a time.
+ * onPage(books[]) is called as each page arrives — never holds more than
+ * one page in memory. With 5000+ books this is the only safe approach.
  */
-export async function listAllItems(libraryId, { onProgress } = {}) {
-  const all = [];
+export async function streamAllItems(libraryId, { onPage, onProgress } = {}) {
   let page = 0;
   let total = 0;
+  let fetched = 0;
   const limit = 100;
 
   do {
@@ -70,12 +71,30 @@ export async function listAllItems(libraryId, { onProgress } = {}) {
     );
     const items = data?.results || [];
     total = data?.total || 0;
-    all.push(...items);
-    onProgress?.({ current: all.length, total });
-    page++;
-    if (items.length === 0) break; // safety: avoid infinite loop on a malformed page
-  } while (all.length < total);
 
+    if (items.length === 0) break;
+
+    const books = items.map(absItemToBook);
+    if (onPage) await onPage(books);
+
+    fetched += items.length;
+    if (onProgress) onProgress({ current: fetched, total });
+    page++;
+  } while (fetched < total);
+
+  return fetched;
+}
+
+/**
+ * @deprecated Loads the entire library into memory — use streamAllItems
+ * for anything over ~500 books.
+ */
+export async function listAllItems(libraryId, { onProgress } = {}) {
+  const all = [];
+  await streamAllItems(libraryId, {
+    onPage: (books) => all.push(...books),
+    onProgress,
+  });
   return all;
 }
 
